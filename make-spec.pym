@@ -8,11 +8,11 @@ import csv
 import os
 import re
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from itertools import groupby
 
-from kompas_api import SpecificationStyle
-from spec_renderers import ComponentRow, KompasSpecificationRenderer, SpecificationData, SpecificationRenderer
+from kompas_api import CellValue, SpecificationColumn, SpecificationSection, SpecificationStyle
+from spec_renderers import ComponentRow, KompasSpecificationRenderer, RenderRow, SpecificationData, SpecificationRenderer
 
 
 def read_parameters_from_ini(build_dir: str) -> dict[str, str]:
@@ -69,7 +69,6 @@ def compress_designators(designators: list[str]) -> str:
             continue
         prefix, index = match.groups()
         groups[prefix].append(int(index))
-
     chunks: list[str] = []
     for prefix, indexes in groups.items():
         indexes = sorted(indexes)
@@ -143,17 +142,64 @@ def choose_style(bom_count: int) -> SpecificationStyle:
     return SpecificationStyle.SIMPLE
 
 
+def build_render_rows(component_rows: list[ComponentRow], add_line_breaks_fn, parse_wires_fn) -> list[RenderRow]:
+    rows: list[RenderRow] = []
+    type_counts = Counter(row.component_type for row in component_rows)
+    plural_map = {
+        "Конденсатор": "Конденсаторы", "Микросхема": "Микросхемы", "Диод": "Диоды",
+        "Диодная сборка": "Диодные сборки", "Светодиод": "Светодиоды", "Резистор": "Резисторы",
+        "Транзистор": "Транзисторы", "Соединитель": "Соединители", "Кварцевый резонатор": "Кварцевые резонаторы",
+    }
+
+    previous_type = None
+    for row in component_rows:
+        if row.component_type == "WIRES":
+            wires_count, wire_designator, tube_colors, _ = parse_wires_fn(row.part_number)
+            if not wires_count or not wire_designator:
+                continue
+            qty_values = [CellValue(int(qty) * wires_count, 1 + int(variant)) for variant, qty in row.quantity_by_variant.items() if qty != "-"]
+            rows.append(RenderRow(SpecificationSection.OTHER_PRODUCTS, {
+                SpecificationColumn.MARK: [CellValue(wire_designator, 1)],
+                SpecificationColumn.NAME: [CellValue("Провод монтажный", 1)],
+                SpecificationColumn.COUNT: qty_values,
+            }))
+            for color in tube_colors:
+                tube_qty = [CellValue(int(qty) * 0.01, 1 + int(variant)) for variant, qty in row.quantity_by_variant.items() if qty != "-"]
+                rows.append(RenderRow(SpecificationSection.MATERIALS, {
+                    SpecificationColumn.NAME: [CellValue(f"Трубка термоусадочная D=1мм, {color}", 1)],
+                    SpecificationColumn.COUNT: tube_qty,
+                    SpecificationColumn.NOTE: [CellValue("м", 1)],
+                }))
+            continue
+
+        if row.component_type != previous_type:
+            header = plural_map.get(row.component_type, row.component_type) if type_counts[row.component_type] > 1 else row.component_type
+            rows.append(RenderRow(SpecificationSection.OTHER_PRODUCTS, {
+                SpecificationColumn.NAME: f"\n{header.center(14)}\n",
+            }, auxiliary=True))
+            previous_type = row.component_type
+
+        qty_values = [CellValue(qty, 1 + int(variant)) for variant, qty in row.quantity_by_variant.items()]
+        rows.append(RenderRow(SpecificationSection.OTHER_PRODUCTS, {
+            SpecificationColumn.NAME: [CellValue(row.part_number, 1)],
+            SpecificationColumn.NOTE: [CellValue(add_line_breaks_fn(row.designator, 12), 1)],
+            SpecificationColumn.COUNT: qty_values,
+        }))
+    return rows
+
+
 def build_specification_data(project_path: str) -> SpecificationData:
     build_dir = os.path.join(project_path, "build")
     bom_files = detect_bom_files(build_dir)
-    rows = load_components(build_dir, bom_files)
-    for row in rows:
+    components = load_components(build_dir, bom_files)
+    for row in components:
         for variant, _ in bom_files:
             row.quantity_by_variant.setdefault(variant, "-")
+
     return SpecificationData(
         parameters=read_parameters_from_ini(build_dir),
         bom_files=bom_files,
-        rows=rows,
+        rows=build_render_rows(components, add_line_breaks, parse_wires_part_number),
     )
 
 
@@ -164,11 +210,7 @@ def main() -> int:
 
     project_path = sys.argv[1]
     data = build_specification_data(project_path)
-    renderer: SpecificationRenderer = KompasSpecificationRenderer(
-        choose_style=choose_style,
-        parse_wires_part_number=parse_wires_part_number,
-        add_line_breaks=add_line_breaks,
-    )
+    renderer: SpecificationRenderer = KompasSpecificationRenderer(choose_style=choose_style)
     output = renderer.render(project_path, data)
     print(f"Saved: {output}")
     return 0
