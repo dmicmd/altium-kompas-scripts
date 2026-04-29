@@ -57,9 +57,8 @@ class KompasSpecificationRenderer(SpecificationRenderer):
             editor.set_performance_count(bom_count)
             editor.disable_sorting_all_sections()
 
-            self._render_documentation(editor, parameters, bom_count)
-            self._render_details(editor, parameters)
-            self._render_rows(editor, data.rows)
+            base_rows = self._build_static_rows(parameters, bom_count)
+            self._render_rows(editor, base_rows + data.rows)
 
             base_mark = parameters.get("prj_documentnumber", "АБВГ.000000.000")
             doc_name = parameters.get("prj_title", "") or f"{parameters.get('prj_title1str', 'no_doc_name')} {parameters.get('prj_title2str', '')}".strip()
@@ -84,33 +83,35 @@ class KompasSpecificationRenderer(SpecificationRenderer):
             return editor.add_object_multicolumn(int(row.section), row.columns)
         return editor.add_object(int(row.section), row.columns)
 
-    def _render_documentation(self, editor: SpecificationEditor, parameters: dict[str, str], bom_count: int) -> None:
+    def _build_static_rows(self, parameters: dict[str, str], bom_count: int) -> list[RenderRow]:
         base_mark = parameters.get("prj_documentnumber", "АБВГ.000000.000")
-        editor.add_object(int(SpecificationSection.DOCUMENTATION), {
-            SpecificationColumn.FORMAT: parameters.get("prj_assemblyformat", ""),
-            SpecificationColumn.MARK: f"{base_mark} СБ",
-            SpecificationColumn.NAME: "Сборочный чертеж",
-            SpecificationColumn.NOTE: parameters.get("prj_assemblynote", ""),
-        })
-        editor.add_object(int(SpecificationSection.DOCUMENTATION), {
-            SpecificationColumn.FORMAT: parameters.get("prj_schemeformat", ""),
-            SpecificationColumn.MARK: f"{base_mark} Э3",
-            SpecificationColumn.NAME: "Схема электрическая\nпринципиальная",
-            SpecificationColumn.NOTE: parameters.get("prj_schemenote", ""),
-        })
+        rows = [
+            RenderRow(SpecificationSection.DOCUMENTATION, {
+                SpecificationColumn.FORMAT: parameters.get("prj_assemblyformat", ""),
+                SpecificationColumn.MARK: f"{base_mark} СБ",
+                SpecificationColumn.NAME: "Сборочный чертеж",
+                SpecificationColumn.NOTE: parameters.get("prj_assemblynote", ""),
+            }),
+            RenderRow(SpecificationSection.DOCUMENTATION, {
+                SpecificationColumn.FORMAT: parameters.get("prj_schemeformat", ""),
+                SpecificationColumn.MARK: f"{base_mark} Э3",
+                SpecificationColumn.NAME: "Схема электрическая\nпринципиальная",
+                SpecificationColumn.NOTE: parameters.get("prj_schemenote", ""),
+            }),
+            RenderRow(SpecificationSection.DETAILS, {
+                SpecificationColumn.FORMAT: parameters.get("prj_pcbformat", ""),
+                SpecificationColumn.MARK: f"{parameters.get('prj_pcbnumber', 'АБВГ.000000.000')} {parameters.get('prj_pcbversion', 'v.0.0')}",
+                SpecificationColumn.NAME: "Плата печатная",
+                SpecificationColumn.COUNT: 1,
+            }),
+        ]
         for i in range(bom_count):
             suffix = "" if i == 0 else f"-{i:02d}"
-            editor.add_object(int(SpecificationSection.DOCUMENTATION), {
+            rows.append(RenderRow(SpecificationSection.DOCUMENTATION, {
                 SpecificationColumn.FORMAT: "А4",
                 SpecificationColumn.MARK: f"{base_mark}{suffix} ПЭ3",
                 SpecificationColumn.NAME: "Перечень элементов",
                 SpecificationColumn.NOTE: "",
-            })
+            }))
+        return rows
 
-    def _render_details(self, editor: SpecificationEditor, parameters: dict[str, str]) -> None:
-        editor.add_object(int(SpecificationSection.DETAILS), {
-            SpecificationColumn.FORMAT: parameters.get("prj_pcbformat", ""),
-            SpecificationColumn.MARK: f"{parameters.get('prj_pcbnumber', 'АБВГ.000000.000')} {parameters.get('prj_pcbversion', 'v.0.0')}",
-            SpecificationColumn.NAME: "Плата печатная",
-            SpecificationColumn.COUNT: 1,
-        })
