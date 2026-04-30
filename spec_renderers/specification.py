@@ -61,8 +61,8 @@ class KompasSpecificationRenderer(SpecificationRenderer):
 
             base_mark = parameters.get("prj_documentnumber", "АБВГ.000000.000")
             doc_name = parameters.get("prj_title", "") or ("%s %s" % (parameters.get('prj_title1str', 'no_doc_name'), parameters.get('prj_title2str', '')).strip())
-            out_name = u"%s СП - %s.spw" % (base_mark, doc_name)
-            kd_directory = os.path.join(project_path, u"КД")
+            out_name = "%s СП - %s.spw" % (base_mark, doc_name)
+            kd_directory = os.path.join(project_path, "КД")
             if not os.path.exists(kd_directory):
                 os.makedirs(kd_directory)
             out_path = os.path.abspath(os.path.join(kd_directory, out_name))
@@ -92,29 +92,29 @@ class KompasSpecificationRenderer(SpecificationRenderer):
         rows = [
             RenderRow(SpecificationSection.DOCUMENTATION, {
                 SpecificationColumn.FORMAT: parameters.get("prj_assemblyformat", ""),
-                SpecificationColumn.MARK: u"%s СБ" % base_mark,
-                SpecificationColumn.NAME: u"Сборочный чертеж",
+                SpecificationColumn.MARK: "%s СБ" % base_mark,
+                SpecificationColumn.NAME: "Сборочный чертеж",
                 SpecificationColumn.NOTE: parameters.get("prj_assemblynote", ""),
             }),
             RenderRow(SpecificationSection.DOCUMENTATION, {
                 SpecificationColumn.FORMAT: parameters.get("prj_schemeformat", ""),
-                SpecificationColumn.MARK: u"%s Э3" % base_mark,
-                SpecificationColumn.NAME: u"Схема электрическая\nпринципиальная",
+                SpecificationColumn.MARK: "%s Э3" % base_mark,
+                SpecificationColumn.NAME: "Схема электрическая\nпринципиальная",
                 SpecificationColumn.NOTE: parameters.get("prj_schemenote", ""),
             }),
             RenderRow(SpecificationSection.DETAILS, {
                 SpecificationColumn.FORMAT: parameters.get("prj_pcbformat", ""),
-                SpecificationColumn.MARK: u"%s %s" % (parameters.get('prj_pcbnumber', 'АБВГ.000000.000'), parameters.get('prj_pcbversion', 'v.0.0')),
-                SpecificationColumn.NAME: u"Плата печатная",
+                SpecificationColumn.MARK: "%s %s" % (parameters.get('prj_pcbnumber', 'АБВГ.000000.000'), parameters.get('prj_pcbversion', 'v.0.0')),
+                SpecificationColumn.NAME: "Плата печатная",
                 SpecificationColumn.COUNT: 1,
             }),
         ]
         for i in range(bom_count):
             suffix = "" if i == 0 else "-%02d" % i
             rows.append(RenderRow(SpecificationSection.DOCUMENTATION, {
-                SpecificationColumn.FORMAT: u"А4",
-                SpecificationColumn.MARK: u"%s%s ПЭ3" % (base_mark, suffix),
-                SpecificationColumn.NAME: u"Перечень элементов",
+                SpecificationColumn.FORMAT: "А4",
+                SpecificationColumn.MARK: "%s%s ПЭ3" % (base_mark, suffix),
+                SpecificationColumn.NAME: "Перечень элементов",
                 SpecificationColumn.NOTE: "",
             }))
         return rows

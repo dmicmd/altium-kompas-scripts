@@ -116,7 +116,7 @@ def load_components(build_dir, bom_files):
                     _, _, _, connector = parse_wires_part_number(part_number)
                     if connector:
                         part_number = connector
-                        component_type = u"Соединитель"
+                        component_type = "Соединитель"
                         row_designator = "XT1"
                     else:
                         continue
@@ -145,9 +145,9 @@ def build_render_rows(component_rows):
     rows = []
     type_counts = Counter(row.component_type for row in component_rows)
     plural_map = {
-        u"Конденсатор": u"Конденсаторы", u"Микросхема": u"Микросхемы", u"Диод": u"Диоды",
-        u"Диодная сборка": u"Диодные сборки", u"Светодиод": u"Светодиоды", u"Резистор": u"Резисторы",
-        u"Транзистор": u"Транзисторы", u"Соединитель": u"Соединители", u"Кварцевый резонатор": u"Кварцевые резонаторы",
+        "Конденсатор": "Конденсаторы", "Микросхема": "Микросхемы", "Диод": "Диоды",
+        "Диодная сборка": "Диодные сборки", "Светодиод": "Светодиоды", "Резистор": "Резисторы",
+        "Транзистор": "Транзисторы", "Соединитель": "Соединители", "Кварцевый резонатор": "Кварцевые резонаторы",
     }
 
     previous_type = None
@@ -159,22 +159,22 @@ def build_render_rows(component_rows):
             qty_values = [CellValue(int(qty) * wires_count, 1 + int(variant)) for variant, qty in row.quantity_by_variant.items() if qty != "-"]
             rows.append(RenderRow(SpecificationSection.OTHER_PRODUCTS, {
                 SpecificationColumn.MARK: [CellValue(wire_designator, 1)],
-                SpecificationColumn.NAME: [CellValue(u"Провод монтажный", 1)],
+                SpecificationColumn.NAME: [CellValue("Провод монтажный", 1)],
                 SpecificationColumn.COUNT: qty_values,
             }))
             for color in tube_colors:
                 tube_qty = [CellValue(int(qty) * 0.01, 1 + int(variant)) for variant, qty in row.quantity_by_variant.items() if qty != "-"]
                 rows.append(RenderRow(SpecificationSection.MATERIALS, {
-                    SpecificationColumn.NAME: [CellValue(u"Трубка термоусадочная D=1мм, %s" % color, 1)],
+                    SpecificationColumn.NAME: [CellValue("Трубка термоусадочная D=1мм, %s" % color, 1)],
                     SpecificationColumn.COUNT: tube_qty,
-                    SpecificationColumn.NOTE: [CellValue(u"м", 1)],
+                    SpecificationColumn.NOTE: [CellValue("м", 1)],
                 }))
             continue
 
         if row.component_type != previous_type:
             header = plural_map.get(row.component_type, row.component_type) if type_counts[row.component_type] > 1 else row.component_type
             rows.append(RenderRow(SpecificationSection.OTHER_PRODUCTS, {
-                SpecificationColumn.NAME: u"\n%s\n" % header.center(14),
+                SpecificationColumn.NAME: "\n%s\n" % header.center(14),
             }, auxiliary=True))
             previous_type = row.component_type
 
