@@ -1,711 +1,219 @@
 # -*- coding: utf-8 -*-
-#|create-kompas-spec
+# |create-kompas-spec
 
-import sys
-import pythoncom
-from win32com.client import Dispatch, gencache
-import LDefin2D
-import MiscellaneousHelpers as MH
+import configparser
+import csv
 import os
 import re
-import csv
-import configparser
-import tkinter as tk
-from tkinter import filedialog
+import sys
+from collections import Counter, defaultdict
 from itertools import groupby
-from collections import defaultdict
-from collections import Counter
 
-def compress_designators(designators):
-	result = []
-	# find prefix
-	prefix_match = re.match(r'^\D+', designators)
-	if prefix_match:
-		prefix = prefix_match.group(0)
-		indexes_str = designators.replace(prefix, '').split(', ')
-		indexes = [int(x) for x in indexes_str]
-
-		for k, g in groupby(enumerate(indexes), lambda x: x[0]-x[1]):
-			items = [i[1] for i in g]
-			if len(items) > 2:
-				result.append('{}{}-{}{}'.format(prefix, items[0], prefix, items[-1]))
-			elif len(items) > 1:
-				result.append('{}{},{}{}'.format(prefix, items[0], prefix, items[-1]))
-			else:
-				result.append(prefix + str(items[0]))
-	else:
-		return designators
-
-	print(','.join(result))
-	return ','.join(result)
+from kompas_api import CellValue, SpecificationColumn, SpecificationSection, SpecificationStyle
+from spec_renderers import ComponentRow, KompasSpecificationRenderer, RenderRow, SpecificationData
 
 
 def read_parameters_from_ini(build_dir):
-	ini_files = [f for f in os.listdir(build_dir) if f.endswith("_parameters.ini")]
-
-	if not ini_files:
-		print("Файл параметров не найден.")
-		return None
-
-	ini_file = os.path.join(build_dir, ini_files[0])
-
-	# Чтение параметров из ini-файла
-	config = configparser.ConfigParser()
-	config.read(ini_file)
-
-	parameters = {}
-	for section in config.sections():
-		for key, value in config.items(section):
-			parameters[key] = value
-
-	return parameters
+    ini_files = [f for f in os.listdir(build_dir) if f.endswith("_parameters.ini")]
+    if not ini_files:
+        return {}
+    config = configparser.ConfigParser()
+    config.read(os.path.join(build_dir, ini_files[0]))
+    values = {}
+    for section in config.sections():
+        values.update(dict(config.items(section)))
+    return values
 
 
-def calculate_text_id(key):
-	text_id_table = {
-		"prj_approvedby": 115,
-		"prj_author": 110,
-		"prj_checkedby": 111,
-		"prj_companyname": 9,
-		"prj_documentnumber": 2,
-		"prj_documentnumber_scheme": None,
-		"prj_firstreference": None, # 25
-		"prj_letter1column": 40,
-		"prj_norminspection": 114,
-		"prj_pcbmaterial": None,
-		"prj_pcbmaterial_1str": None,
-		"prj_pcbmaterial_2str": None,
-		"prj_pcbnumber": None,
-		"prj_pcbversion": None,
-		"prj_pcbweight": None,
-		"prj_processinspection": 112,
-		"prj_title": 1,
-		"prj_title1str": None,
-		"prj_title2str": None
-	}
-	return text_id_table.get(key, None)
+def detect_bom_files(build_dir):
+    files = []
+    pattern = re.compile(r"^BOM-(\d{1,2})\.csv$")
+    if "BOM.csv" in os.listdir(build_dir):
+        files.append(("00", "BOM.csv"))
+    for filename in os.listdir(build_dir):
+        match = pattern.match(filename)
+        if match:
+            files.append((match.group(1).zfill(2), filename))
+    return sorted(files)
 
 
-def fill_title_block(doc, parameters):
-	# Получение интерфейса коллекции листов оформления
-	layout_sheets = doc.LayoutSheets
-	layout_sheet = layout_sheets.Item(0)  # Предполагается, что основная надпись находится на первом листе
-
-	# Получение интерфейса параметров листа оформления
-	layout_sheet = layout_sheets.Item(0)
-	# Основная надпись листа
-	stamp = layout_sheet.Stamp
-
-	# Заполнение основной надписи
-	for key, value in parameters.items():
-		text_id = calculate_text_id(key)
-		if text_id is not None:
-			stamp.Text(text_id).Str = value
-
-	# Обновление свойств штампа
-	stamp.Update()
-
-	print("Основная надпись заполнена.")
-
-def create_text_item(kompas_object, kompas6_api5_module, kompas6_constants, text, font_name="GOST type A", height=5):
-	iTextItemParam = kompas6_api5_module.ksTextItemParam(kompas_object.GetParamStruct(kompas6_constants.ko_TextItemParam))
-	iTextItemParam.Init()
-	iTextItemParam.iSNumb = 0
-	iTextItemParam.s = text
-	iTextItemParam.type = 0
-	iTextItemFont = kompas6_api5_module.ksTextItemFont(iTextItemParam.GetItemFont())
-	iTextItemFont.Init()
-	iTextItemFont.bitVector = 4096
-	iTextItemFont.color = 0
-	iTextItemFont.fontName = font_name
-	iTextItemFont.height = height
-	iTextItemFont.ksu = 1
-	return iTextItemParam
+def parse_wires_part_number(value):
+    wires_match = re.search(r"WIRES-(\d+)", value)
+    wires_count = int(wires_match.group(1)) if wires_match else None
+    designator_match = re.search(r"WIRES-\d+\s+([^\s(]+)", value)
+    wire_designator = designator_match.group(1) if designator_match else None
+    colors_match = re.search(r"\((.*?)\)", value)
+    tube_colors = colors_match.group(1).split() if colors_match else []
+    connector_match = re.search(r"\[(.*?)\]", value)
+    connector = connector_match.group(1) if connector_match else None
+    return wires_count, wire_designator, tube_colors, connector
 
 
-def set_spc_object_column_text(iSpc, kompas_object, kompas6_api5_module, kompas6_constants, column_index, text, ispoln):
-	iTextLineArray = kompas_object.GetDynamicArray(LDefin2D.TEXT_LINE_ARR)
-	iTextLineParam = kompas6_api5_module.ksTextLineParam(kompas_object.GetParamStruct(kompas6_constants.ko_TextLineParam))
-	iTextLineParam.Init()
-	iTextLineParam.style = 0
-	iTextItemArray = kompas_object.GetDynamicArray(LDefin2D.TEXT_ITEM_ARR)
-	iTextItemParam = create_text_item(kompas_object, kompas6_api5_module, kompas6_constants, text)
-	iTextItemArray.ksAddArrayItem(-1, iTextItemParam)
-	iTextLineParam.SetTextItemArr(iTextItemArray)
-	iTextLineArray.ksAddArrayItem(-1, iTextLineParam)
-	iSpc.ksSetSpcObjectColumnTextEx(column_index, ispoln, 0, iTextLineArray)
+def sort_designators(designators):
+    def key(des):
+        match = re.match(r"([A-Za-z]+)(\d+)", des.strip())
+        if not match:
+            return des, 0
+        prefix, index = match.groups()
+        return prefix, int(index)
+    return sorted(designators, key=key)
 
 
-def create_spc_object(iSpc, kompas_object, kompas6_api5_module, kompas6_constants, iDocumentSpc, section_number, text_data):
-	iSpc.ksSpcObjectCreate("", 0, section_number, 0, 0, 0)
-	obj = iSpc.ksSpcObjectEnd()
-	iSpc.ksSpcObjectEdit(obj)
-	iSpcObjParam = kompas6_api5_module.ksSpcObjParam(kompas_object.GetParamStruct(kompas6_constants.ko_SpcObjParam))
-	iDocumentSpc.ksGetObjParam(obj, iSpcObjParam, LDefin2D.ALLPARAM)
-	iSpcObjParam.blockNumber = 0
-	iSpcObjParam.draw = 1
-	iSpcObjParam.firstOnSheet = 0
-	iSpcObjParam.ispoln = 0
-	iSpcObjParam.posInc = 1
-	iDocumentSpc.ksSetObjParam(obj, iSpcObjParam, LDefin2D.ALLPARAM)
-
-	ispoln = 1
-	for field_id, value in text_data.items():
-		set_spc_object_column_text(iSpc, kompas_object, kompas6_api5_module, kompas6_constants,  field_id, value, ispoln)
-
-	obj = iSpc.ksSpcObjectEnd()
-
-
-def create_spc_object_with_column(iSpc, kompas_object, kompas6_api5_module, kompas6_constants, iDocumentSpc, section_number, text_data):
-	iSpc.ksSpcObjectCreate("", 0, section_number, 0, 0, 0)
-	obj = iSpc.ksSpcObjectEnd()
-	iSpc.ksSpcObjectEdit(obj)
-	iSpcObjParam = kompas6_api5_module.ksSpcObjParam(kompas_object.GetParamStruct(kompas6_constants.ko_SpcObjParam))
-	iDocumentSpc.ksGetObjParam(obj, iSpcObjParam, LDefin2D.ALLPARAM)
-	iSpcObjParam.blockNumber = 0
-	iSpcObjParam.draw = 1
-	iSpcObjParam.firstOnSheet = 0
-	iSpcObjParam.ispoln = 0
-	iSpcObjParam.posInc = 1
-	iDocumentSpc.ksSetObjParam(obj, iSpcObjParam, LDefin2D.ALLPARAM)
-
-	for field_id, values in text_data.items():
-		for value, ispoln in values:
-			set_spc_object_column_text(iSpc, kompas_object, kompas6_api5_module,
-										kompas6_constants, field_id, value, ispoln)
-
-	obj = iSpc.ksSpcObjectEnd()
-	return iSpc.ksGetSpcObjectNumber(obj)
-
-
-def create_spc_auxiliary_object(iSpc, kompas_object, kompas6_api5_module, kompas6_constants, iDocumentSpc, section_number, base_obj_number, text_data):
-	iSpc.ksSpcObjectCreate("", 0, section_number, 0, base_obj_number, 1) # 1 - вспомогательный объект
-	obj = iSpc.ksSpcObjectEnd()
-	iSpc.ksSpcObjectEdit(obj)
-	iSpcObjParam = kompas6_api5_module.ksSpcObjParam(kompas_object.GetParamStruct(kompas6_constants.ko_SpcObjParam))
-	iDocumentSpc.ksGetObjParam(obj, iSpcObjParam, LDefin2D.ALLPARAM)
-	iSpcObjParam.blockNumber = 0
-	iSpcObjParam.draw = 0
-	iSpcObjParam.firstOnSheet = 0
-	iSpcObjParam.ispoln = 0
-	iSpcObjParam.posInc = 0
-	iSpcObjParam.posNotDraw = 1
-	iDocumentSpc.ksSetObjParam(obj, iSpcObjParam, LDefin2D.ALLPARAM)
-
-	ispoln = 1
-	for field_id, value in text_data.items():
-		set_spc_object_column_text(iSpc, kompas_object, kompas6_api5_module, kompas6_constants, field_id, value, ispoln)
-
-	obj = iSpc.ksSpcObjectEnd()
+def compress_designators(designators):
+    groups = defaultdict(list)
+    for designator in designators:
+        match = re.match(r"([A-Za-z]+)(\d+)", designator.strip())
+        if not match:
+            continue
+        prefix, index = match.groups()
+        groups[prefix].append(int(index))
+    chunks = []
+    for prefix, indexes in groups.items():
+        indexes = sorted(indexes)
+        for _, seq in groupby(enumerate(indexes), lambda x: x[0] - x[1]):
+            numbers = [item[1] for item in seq]
+            if len(numbers) >= 3:
+                chunks.append("%s%d-%s%d" % (prefix, numbers[0], prefix, numbers[-1]))
+            elif len(numbers) == 2:
+                chunks.append("%s%d,%s%d" % (prefix, numbers[0], prefix, numbers[1]))
+            else:
+                chunks.append("%s%d" % (prefix, numbers[0]))
+    return ",".join(chunks)
 
 
 def add_line_breaks(text, max_length):
-	words = text.split(',')
-	lines = []
-	current_line = ''
-
-	for word in words:
-		word = word.strip()
-		if len(current_line) + len(word) + 1 > max_length:  # +1 учитывает запятую
-			lines.append(current_line)
-			current_line = word
-		else:
-			if current_line:
-				current_line += ','
-			current_line += word
-
-	# Добавляем последнюю строку
-	lines.append(current_line)
-
-	return ',\n'.join(lines)
+    words = [word.strip() for word in text.split(",")]
+    lines = []
+    current = ""
+    for word in words:
+        if not word:
+            continue
+        if len(current) + len(word) + 1 > max_length:
+            lines.append(current)
+            current = word
+        else:
+            current = (current + "," + word) if current else word
+    if current:
+        lines.append(current)
+    return ",\n".join(lines)
 
 
-def parse_wires_part_number(s: str):
-    """
-    Разбор строки формата:
-    WIRES-4 М12-352-5-2 (RED BLUE GREEN BLACK) [PLS-5]
-    """
-    # Кол-во проводов
-    m = re.search(r'WIRES-(\d+)', s)
-    wires_count = int(m.group(1)) if m else None
+def load_components(build_dir, bom_files):
+    components = defaultdict(lambda: {"component_type": "", "designator": set(), "quantity": {}})
+    for variant, filename in bom_files:
+        with open(os.path.join(build_dir, filename), "rb") as f:
+            reader = csv.DictReader(f)
+            for row in reader:
+                part_number = row["Part Number"]
+                component_type = row["Component Type"]
+                row_designator = row["Designator"]
+                quantity = int(row["Quantity"])
 
-    # Обозначение провода (после WIRES-X)
-    m = re.search(r'WIRES-\d+\s+([^\s(]+)', s)
-    wire_designator = m.group(1) if m else None
+                if component_type == "WIRES":
+                    components[part_number]["component_type"] = component_type
+                    components[part_number]["quantity"][variant] = components[part_number]["quantity"].get(variant, 0) + quantity
+                    components[part_number]["designator"].update(row_designator.split(","))
+                    _, _, _, connector = parse_wires_part_number(part_number)
+                    if connector:
+                        part_number = connector
+                        component_type = "Соединитель"
+                        row_designator = "XT1"
+                    else:
+                        continue
 
-    # Цвета в ( ... )
-    m = re.search(r'\((.*?)\)', s)
-    tube_colors = m.group(1).split() if m else []
+                components[part_number]["component_type"] = component_type
+                components[part_number]["quantity"][variant] = components[part_number]["quantity"].get(variant, 0) + quantity
+                components[part_number]["designator"].update(row_designator.split(","))
 
-    # Обозначение коннектора в [ ... ]
-    m = re.search(r'\[(.*?)\]', s)
-    temp_connector = m.group(1) if m else None
+    rows = []
+    for part_number, info in components.items():
+        rows.append(ComponentRow(part_number, info["component_type"], compress_designators(sort_designators(info["designator"])), info["quantity"]))
+    return sorted(rows, key=lambda x: x.designator)
 
-    return wires_count, wire_designator, tube_colors, temp_connector
+
+def choose_style(bom_count):
+    if bom_count == 1:
+        return SpecificationStyle.SIMPLE
+    if bom_count <= 3:
+        return SpecificationStyle.GROUPED_SMALL
+    if bom_count <= 10:
+        return SpecificationStyle.GROUPED_VARIANT_B
+    return SpecificationStyle.SIMPLE
+
+
+def build_render_rows(component_rows):
+    rows = []
+    type_counts = Counter(row.component_type for row in component_rows)
+    plural_map = {
+        "Конденсатор": "Конденсаторы", "Микросхема": "Микросхемы", "Диод": "Диоды",
+        "Диодная сборка": "Диодные сборки", "Светодиод": "Светодиоды", "Резистор": "Резисторы",
+        "Транзистор": "Транзисторы", "Соединитель": "Соединители", "Кварцевый резонатор": "Кварцевые резонаторы",
+    }
+
+    previous_type = None
+    for row in component_rows:
+        if row.component_type == "WIRES":
+            wires_count, wire_designator, tube_colors, _ = parse_wires_part_number(row.part_number)
+            if not wires_count or not wire_designator:
+                continue
+            qty_values = [CellValue(int(qty) * wires_count, 1 + int(variant)) for variant, qty in row.quantity_by_variant.items() if qty != "-"]
+            rows.append(RenderRow(SpecificationSection.OTHER_PRODUCTS, {
+                SpecificationColumn.MARK: [CellValue(wire_designator, 1)],
+                SpecificationColumn.NAME: [CellValue("Провод монтажный", 1)],
+                SpecificationColumn.COUNT: qty_values,
+            }))
+            for color in tube_colors:
+                tube_qty = [CellValue(int(qty) * 0.01, 1 + int(variant)) for variant, qty in row.quantity_by_variant.items() if qty != "-"]
+                rows.append(RenderRow(SpecificationSection.MATERIALS, {
+                    SpecificationColumn.NAME: [CellValue("Трубка термоусадочная D=1мм, %s" % color, 1)],
+                    SpecificationColumn.COUNT: tube_qty,
+                    SpecificationColumn.NOTE: [CellValue("м", 1)],
+                }))
+            continue
+
+        if row.component_type != previous_type:
+            header = plural_map.get(row.component_type, row.component_type) if type_counts[row.component_type] > 1 else row.component_type
+            rows.append(RenderRow(SpecificationSection.OTHER_PRODUCTS, {
+                SpecificationColumn.NAME: "\n%s\n" % header.center(14),
+            }, auxiliary=True))
+            previous_type = row.component_type
+
+        qty_values = [CellValue(qty, 1 + int(variant)) for variant, qty in row.quantity_by_variant.items()]
+        rows.append(RenderRow(SpecificationSection.OTHER_PRODUCTS, {
+            SpecificationColumn.NAME: [CellValue(row.part_number, 1)],
+            SpecificationColumn.NOTE: [CellValue(add_line_breaks(row.designator, 12), 1)],
+            SpecificationColumn.COUNT: qty_values,
+        }))
+    return rows
+
+
+def build_specification_data(project_path):
+    build_dir = os.path.join(project_path, "build")
+    bom_files = detect_bom_files(build_dir)
+    components = load_components(build_dir, bom_files)
+    for row in components:
+        for variant, _ in bom_files:
+            row.quantity_by_variant.setdefault(variant, "-")
+
+    return SpecificationData(
+        parameters=read_parameters_from_ini(build_dir),
+        bom_files=bom_files,
+        rows=build_render_rows(components),
+    )
 
 
 def main():
-	project_path = ""
-	
-	if len(sys.argv) > 1:
-		project_path = sys.argv[1]
-	else:
-		exit(1)
-
-	folder_path = os.path.join(project_path, 'build')
-
-	# Поддержка BOM-<цифры>.csv
-	pattern = re.compile(r'^BOM-(\d{1,2})\.csv$')
-
-	# Список файлов BOM и их индексы
-	bom_files = []
-
-	# Сначала проверим, есть ли просто BOM.csv
-	if 'BOM.csv' in os.listdir(folder_path):
-		bom_files.append(('00', 'BOM.csv'))
-
-	# Сделаем список всех исполнений
-	for fname in os.listdir(folder_path):
-		match = pattern.match(fname)
-		if match:
-			bom_index = match.group(1).zfill(2)  # приводим к виду '00', '01'
-			bom_files.append((bom_index, fname))
-	bom_files.sort()  # сортировка по индексу
-
-	print(bom_files)
-
-	# Подсчёт количества BOM-файлов
-	bom_count = len(bom_files)
-
-	# Общий словарь компонентов
-	# Ключ — Part Number
-	# Значение — словарь: {'Component Type': ..., 'Designator': set(...), 'Quantity': {'00': ..., '01': ...}}
-	components = defaultdict(lambda: {
-		'Component Type': '',
-		'Designator': set(),
-		'Quantity': {}
-	})
-
-	for variant_index, file_name in bom_files:
-		file_path = os.path.join(folder_path, file_name)
-		with open(file_path, newline='', encoding='cp1251') as csvfile:
-			reader = csv.DictReader(csvfile)
-			for row in reader:
-
-				part_number = row['Part Number']
-				component_type = row['Component Type']
-				row_designator = row['Designator']
-
-				# Отдельно обрабатываем технологические разъемы
-				if component_type == 'WIRES':
-					if part_number not in components:
-						components[part_number] = {
-							'Component Type': component_type,
-							'Quantity': {},
-							'Designator': set()
-						}
-					else:
-						components[part_number]['Component Type'] = component_type
-
-					qty = int(row['Quantity'])
-					components[part_number]['Quantity'][variant_index] = (
-						components[part_number]['Quantity'].get(variant_index, 0) + qty
-					)
-					components[part_number]['Designator'].update(row_designator.split(','))
-
-					wires_count, wire_designator, tube_colors, temp_connector = \
-						parse_wires_part_number(row['Part Number'])
-
-					if temp_connector == None:
-						continue
-
-					part_number = temp_connector
-					component_type = "Соединитель"
-					row_designator = "XT1"
-
-
-				if part_number not in components:
-					components[part_number] = {
-						'Component Type': component_type,
-						'Quantity': {},
-						'Designator': set()
-                	}
-				else:
-					components[part_number]['Component Type'] = component_type
-
-				qty = int(row['Quantity'])
-				components[part_number]['Quantity'][variant_index] = (
-					components[part_number]['Quantity'].get(variant_index, 0) + qty
-				)
-				components[part_number]['Designator'].update(row_designator.split(','))
-
-	# Пример вывода
-	#for part_number, info in components.items():
-	#	print(f"{part_number}: {info['Quantity']}")
-
-	def get_index(designator):
-		return ''.join(re.findall(r'\d+', designator))
-
-	# Преобразование designator
-	def transform_designator(designators):
-		result_designators = ""
-		sequence = 0
-		last = ""
-		index_last = -1
-		current_index = 0
-
-		# Вся работа здесь
-		for designator in designators:
-			index = int(get_index(str(designator)))
-			# Сравниваем индексы
-			if index != (index_last + 1):
-				if index_last != -1:
-					# Добавляем запятую или тире
-					if sequence == 0:
-						result_designators += ","
-					elif sequence == 1:
-						result_designators += "," + last + ","
-					else:
-						result_designators += "-" + last + ","
-
-				result_designators += designator
-				sequence = 0
-			else:
-				if (current_index + 1) == len(designators):
-					if index_last != -1:
-						# Добавляем запятую или тире
-						if sequence == 0:
-							result_designators += ","
-						else:
-							result_designators += "-"
-
-					result_designators += designator
-				sequence += 1
-
-			current_index += 1
-			index_last = index
-			last = designator
-
-		return result_designators
-
-
-	def sort_designators(designators):
-		def designator_key(des):
-			match = re.match(r'([A-Za-z]+)(\d+)', des.strip())
-			if match:
-				prefix, number = match.groups()
-				return (prefix, int(number))
-			return (des, 0)  # fallback
-		return sorted(designators, key=designator_key)
-
-	for part_number, info in components.items():
-		sorted_designators = sort_designators(info['Designator'])
-		info['Designator'] = sorted_designators
-
-	# Создание итогового списка с преобразованными данными
-	result = []
-	for part_number, details in components.items():
-		result.append({
-			'Part Number': part_number,
-			'Designator': transform_designator(details['Designator']),
-			'Component Type': details['Component Type'],
-			'Quantity': details['Quantity']
-		})
-
-	# Функция для извлечения буквенной и числовой части из строки
-	def extract_parts(designator):
-		match = re.match(r'([A-Za-z]+)(\d+)', designator)
-		if match:
-			return match.groups()
-		else:
-			return ('', '')
-
-	# Сортировка с использованием кастомной функции
-	def custom_sort(row):
-		letter_part, number_part = extract_parts(row['Designator'])
-		return (letter_part, int(number_part))
-
-	result_sorted = sorted(result, key=custom_sort)
-
-	print(result_sorted)
-
-	root = tk.Tk()
-	root.withdraw()
-
-	file_path = project_path + 'build/spec.csv'
-	out_file_name = None
-
-	# # Пробуем открыть файл csv
-	# with open(file_path, newline='') as csv_file:
-
-	#  Подключим константы API Компас
-	kompas6_constants = gencache.EnsureModule("{75C9F5D0-B5B8-4526-8681-9903C567D2ED}", 0, 1, 0).constants
-	kompas6_constants_3d = gencache.EnsureModule("{2CAF168C-7961-4B90-9DA2-701419BEEFE3}", 0, 1, 0).constants
-
-	#  Подключим описание интерфейсов API5
-	kompas6_api5_module = gencache.EnsureModule("{0422828C-F174-495E-AC5D-D31014DBBE87}", 0, 1, 0)
-	kompas_object = kompas6_api5_module.KompasObject(Dispatch("Kompas.Application.5")._oleobj_.QueryInterface(kompas6_api5_module.KompasObject.CLSID, pythoncom.IID_IDispatch))
-	MH.iKompasObject  = kompas_object
-
-	#  Подключим описание интерфейсов API7
-	kompas_api7_module = gencache.EnsureModule("{69AC2981-37C0-4379-84FD-5DD2F3C0A520}", 0, 1, 0)
-	application = kompas_api7_module.IApplication(Dispatch("Kompas.Application.7")._oleobj_.QueryInterface(kompas_api7_module.IApplication.CLSID, pythoncom.IID_IDispatch))
-	MH.iApplication  = application
-
-
-	# Скрываем окно приложения
-	application.Visible = True
-
-
-	#  Создаем новый документ
-	kompas_document = application.Documents.AddWithDefaultSettings(kompas6_constants.ksDocumentSpecification, True)
-	iDocumentSpc = kompas_object.SpcActiveDocument()
-
-
-	# Чтение параметров из ini-файла
-	parameters = read_parameters_from_ini(folder_path)
-	if parameters is None:
-		print("Параметры не найдены")
-	else:
-		# Формирование названия выходного файла
-		doc_number = parameters.get('prj_documentnumber', 'АБВГ.000000.000')
-		doc_name = parameters.get('prj_title', '')
-		if doc_name == '':
-			doc_name = parameters.get('prj_title1str', 'no_doc_name') + ' ' + parameters.get('prj_title2str', '')
-			parameters['prj_title'] = parameters.get('prj_title1str', 'no_doc_name') + '\n' + parameters.get('prj_title2str', '')
-		out_file_name = doc_number + ' СП - ' + doc_name + '.spw'
-
-		# Заполнение основной надписи
-		fill_title_block(kompas_document, parameters)
-
-	# Get style
-	SpecificationDescription = kompas_document.SpecificationDescriptions.Active
-	LayoutName = SpecificationDescription.LayoutName
-	#LayoutName = LayoutName.replace("graphic.lyt", "eCAD_gr.lyt")
-	style_id    = SpecificationDescription.StyleID
-	# Change style
-	if bom_count == 1:
-		style_id = 1  	# Простая спецификация
-	elif bom_count <= 3:
-		style_id = 4    # Груп. спецификация (менее 3 исполн) ГОСТ-2.113-75.
-	elif bom_count <= 10:
-		style_id = 18   # Груп. спецификация (вариант Б) ГОСТ-2.113-75 Ф.1б, 1в.
-	else:
-		style_id = 1  	# Простая спецификация
-	# Set style
-	SpecificationDescription.LayoutName = LayoutName
-	SpecificationDescription.StyleID = style_id
-	# Apply style
-	SpecificationDescription.Update()
-
-
-	# Количество исполнений
-	specificationTuning = kompas_document.SpecificationDescriptions.Active.SpecificationTuning
-	specificationTuning.PerformanceCount = bom_count
-	kompas_document.SpecificationDescriptions.Active.SpecificationTuning.Update()
-
-
-	# Disable sorting for all Sections
-	sectionsTuning = kompas_document.SpecificationDescriptions.Active.SpecificationTuning.Sections
-	for tuning in sectionsTuning:
-		tuning.SortObjects = False
-	kompas_document.SpecificationDescriptions.Active.SpecificationTuning.Update()
-
-
-	# Получаем спецификацию из документа-спецификации (xzibit style)
-	iSpc = iDocumentSpc.GetSpecification()
-
-
-	# Создаем объект документации: СБ
-	text_data = {
-		LDefin2D.SPC_CLM_FORMAT : parameters.get('prj_assemblyformat', ''),  # Формат
-		LDefin2D.SPC_CLM_MARK	: parameters.get('prj_documentnumber', 'АБВГ.000000.000') + ' СБ',
-		LDefin2D.SPC_CLM_NAME	: "Сборочный чертеж",					  # Название
-		LDefin2D.SPC_CLM_NOTE	: parameters.get('prj_assemblynote', ''),  # Примечание
-	}
-	section_number = 5	# 5 - Документация
-	create_spc_object(iSpc, kompas_object, kompas6_api5_module, kompas6_constants, iDocumentSpc, section_number, text_data)
-
-
-	# Создаем объект документации: Э3
-	text_data = {
-		LDefin2D.SPC_CLM_FORMAT : parameters.get('prj_schemeformat', ''),
-		LDefin2D.SPC_CLM_MARK	: parameters.get('prj_documentnumber', 'АБВГ.000000.000') + ' Э3',
-		LDefin2D.SPC_CLM_NAME	: "Схема электрическая\nпринципиальная",
-		LDefin2D.SPC_CLM_NOTE	: parameters.get('prj_schemenote', ''),
-	}
-	section_number = 5	# 5 - Документация
-	create_spc_object(iSpc, kompas_object, kompas6_api5_module, kompas6_constants, iDocumentSpc, section_number, text_data)
-
-
-	# Создаем объект документации: ПЭ3
-	text_data = {
-		LDefin2D.SPC_CLM_FORMAT : "А4",
-		LDefin2D.SPC_CLM_MARK	: parameters.get('prj_documentnumber', 'АБВГ.000000.000') + ' ПЭ3',
-		LDefin2D.SPC_CLM_NAME	: "Перечень элементов",
-		LDefin2D.SPC_CLM_NOTE	: "",
-	}
-	section_number = 5	# 5 - Документация
-	# create_spc_object(iSpc, kompas_object, kompas6_api5_module, kompas6_constants, iDocumentSpc, section_number, text_data)
-
-	# Получаем базовый номер без исполнения
-	base_mark = parameters.get('prj_documentnumber', 'АБВГ.000000.000')
-	for i in range(bom_count):
-		if i == 0:
-			# Первый — просто децимальный номер без исполнения
-			full_mark = base_mark + " ПЭ3"
-		else:
-			# Остальные — с исполнениями -01, -02, ...
-			execution_suffix = "-{:02d}".format(i)
-			full_mark = "{}{} ПЭ3".format(base_mark, execution_suffix)
-
-		text_data = {
-			LDefin2D.SPC_CLM_FORMAT: "А4",
-			LDefin2D.SPC_CLM_MARK: full_mark,
-			LDefin2D.SPC_CLM_NAME: "Перечень элементов",
-			LDefin2D.SPC_CLM_NOTE: "",
-		}
-
-		section_number = 5  # 5 - Документация
-		create_spc_object(iSpc, kompas_object, kompas6_api5_module, kompas6_constants,
-						  iDocumentSpc, section_number, text_data)
-
-	# Создаем деталь "Плата печатная"
-	text_data = {
-		LDefin2D.SPC_CLM_FORMAT : parameters.get('prj_pcbformat', ''),
-		LDefin2D.SPC_CLM_MARK   : parameters.get('prj_pcbnumber', 'АБВГ.000000.000') + ' ' + parameters.get('prj_pcbversion', 'v.0.0'),
-		LDefin2D.SPC_CLM_NAME   : "Плата печатная",	# Название
-		LDefin2D.SPC_CLM_COUNT  : 1,				   # Количество
-	}
-	section_number = 20	# 20 - детали
-	create_spc_object(iSpc, kompas_object, kompas6_api5_module, kompas6_constants, iDocumentSpc, section_number, text_data)
-
-	# Добавляем прочерк в исполнения, где нет количества
-	for row in result_sorted:
-		for variant_index, file_name in bom_files:
-			if variant_index not in row['Quantity']:
-				row['Quantity'][variant_index] = '-'
-
-    # Считаем количество компонентов в каждой группе
-	type_counts = Counter(row['Component Type'] for row in result_sorted)
-
-	print(type_counts)
-
-	# Добавляем строки в спецификацию
-	previous_component_type = None
-	base_obj_number = 0
-	for row in result_sorted:
-
-		current_type = row['Component Type']
-
-		# Отдельно обрабатываем провода
-		if current_type == 'WIRES':
-			wires_count, wire_designator, tube_colors, temp_connector = \
-				parse_wires_part_number(row['Part Number'])
-
-			qty_by_variant = []
-			for var_index, qty in row['Quantity'].items():
-				ispoln = 1 + int(var_index)  # "00" → 1
-				qty_by_variant.append((int(qty) * wires_count, ispoln))
-
-			# Создаем компонент "Провод монтажный"
-			text_data = {
-				LDefin2D.SPC_CLM_MARK   : [(wire_designator, 1)],
-				LDefin2D.SPC_CLM_NAME   : [("Провод монтажный", 1)],
-				LDefin2D.SPC_CLM_COUNT  : qty_by_variant,
-			}
-			section_number = 30	# 30 - Прочие
-			create_spc_object_with_column(iSpc, kompas_object, kompas6_api5_module, kompas6_constants, iDocumentSpc, section_number, text_data)
-
-			for tube_color in tube_colors:
-				qty_by_variant = []
-				for var_index, qty in row['Quantity'].items():
-					ispoln = 1 + int(var_index)  # "00" → 1
-					qty_by_variant.append((int(qty) * 0.01, ispoln))
-
-				# Добавляем турмоусадочные трубки в материалы
-				text_data = {
-					LDefin2D.SPC_CLM_NAME   : [("Трубка термоусадочная D=1мм, " + tube_color, 1)],
-					LDefin2D.SPC_CLM_COUNT  : qty_by_variant,
-					LDefin2D.SPC_CLM_NOTE   : [("м", 1)],
-				}
-				section_number = 35	# 35 - материалы
-				create_spc_object_with_column(iSpc, kompas_object, kompas6_api5_module, kompas6_constants, iDocumentSpc, section_number, text_data)
-
-			# Заканчиваем на этом с проводами
-			continue
-
-		# Если компонент новый — добавляем заголовок группы
-		if current_type != previous_component_type:
-			# Заголовок группы
-			plural_map = {
-			    "Конденсатор": "Конденсаторы",
-			    "Микросхема": "Микросхемы",
-				"Диод" : "Диоды",
-				"Диодная сборка" : "Диодные сборки",
-				"Светодиод" : "Светодиоды",
-				"Резистор" : "Резисторы",
-				"Транзистор" : "Транзисторы",
-				"Соединитель" : "Соединители",
-				"Кварцевый резонатор" : "Кварцевые резонаторы",
-				# дополнить по необходимости
-			}
-			# Единственное или множественное число?
-			if type_counts[current_type] > 1:
-				plural_type = plural_map.get(current_type, current_type)
-			else:
-				plural_type = current_type
-
-			header_text_data = {
-			    LDefin2D.SPC_CLM_NAME: '\n' + plural_type.center(14) + '\n'
-			}
-			section_number = 30
-			create_spc_auxiliary_object(iSpc, kompas_object, kompas6_api5_module,
-						kompas6_constants, iDocumentSpc, section_number, base_obj_number, header_text_data)
-			previous_component_type = current_type
-
-        # Компонентная строка
-		name = row['Part Number']
-		note = add_line_breaks(row['Designator'], 12)
-
-		qty_by_variant = []
-		for var_index, qty in row['Quantity'].items():
-			ispoln = 1 + int(var_index)  # "00" → 1
-			qty_by_variant.append((qty, ispoln))
-
-		text_data = {
-			LDefin2D.SPC_CLM_NAME  : [(name, 1)],
-			LDefin2D.SPC_CLM_NOTE  : [(note, 1)],
-			LDefin2D.SPC_CLM_COUNT : qty_by_variant
-		}
-
-		section_number = 30
-		base_obj_number = create_spc_object_with_column(iSpc, kompas_object, kompas6_api5_module,
-						kompas6_constants, iDocumentSpc, section_number, text_data)
-
-
-	# Сохраняем документ
-	try:
-		# Проверка и создание папки КД, если она не существует
-		kd_directory = os.path.join(project_path, 'КД')
-		if not os.path.exists(kd_directory):
-			os.makedirs(kd_directory)
-
-		# Сохранение документа спецификации
-		if out_file_name is not None:
-			absolute_path = os.path.abspath(os.path.join(kd_directory, out_file_name))
-		else:
-			absolute_path = os.path.abspath(file_path).replace("csv", "spw")
-
-		print(absolute_path)
-		kompas_document.SaveAs(absolute_path)
-		print("Файл успешно сохранен.")
-	except Exception as e:
-		print("Ошибка при сохранении файла:", e)
-
-	# Закрываем KOMPAS-3D
-	kompas_object.Quit()
+    if len(sys.argv) < 2:
+        print("Usage: make-spec.pym <project_path>")
+        return 1
+
+    project_path = sys.argv[1]
+    data = build_specification_data(project_path)
+    renderer = KompasSpecificationRenderer(choose_style=choose_style)
+    output = renderer.render(project_path, data)
+    print("Saved: %s" % output)
+    return 0
 
 
 if __name__ == "__main__":
-	main()
+    raise SystemExit(main())
