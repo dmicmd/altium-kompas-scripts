@@ -1,8 +1,6 @@
 # -*- coding: utf-8 -*-
 # |create-kompas-spec
 
-from __future__ import annotations
-
 import configparser
 import csv
 import os
@@ -12,23 +10,23 @@ from collections import Counter, defaultdict
 from itertools import groupby
 
 from kompas_api import CellValue, SpecificationColumn, SpecificationSection, SpecificationStyle
-from spec_renderers import ComponentRow, KompasSpecificationRenderer, RenderRow, SpecificationData, SpecificationRenderer
+from spec_renderers import ComponentRow, KompasSpecificationRenderer, RenderRow, SpecificationData
 
 
-def read_parameters_from_ini(build_dir: str) -> dict[str, str]:
+def read_parameters_from_ini(build_dir):
     ini_files = [f for f in os.listdir(build_dir) if f.endswith("_parameters.ini")]
     if not ini_files:
         return {}
     config = configparser.ConfigParser()
     config.read(os.path.join(build_dir, ini_files[0]))
-    values: dict[str, str] = {}
+    values = {}
     for section in config.sections():
         values.update(dict(config.items(section)))
     return values
 
 
-def detect_bom_files(build_dir: str) -> list[tuple[str, str]]:
-    files: list[tuple[str, str]] = []
+def detect_bom_files(build_dir):
+    files = []
     pattern = re.compile(r"^BOM-(\d{1,2})\.csv$")
     if "BOM.csv" in os.listdir(build_dir):
         files.append(("00", "BOM.csv"))
@@ -39,7 +37,7 @@ def detect_bom_files(build_dir: str) -> list[tuple[str, str]]:
     return sorted(files)
 
 
-def parse_wires_part_number(value: str) -> tuple[int | None, str | None, list[str], str | None]:
+def parse_wires_part_number(value):
     wires_match = re.search(r"WIRES-(\d+)", value)
     wires_count = int(wires_match.group(1)) if wires_match else None
     designator_match = re.search(r"WIRES-\d+\s+([^\s(]+)", value)
@@ -51,41 +49,41 @@ def parse_wires_part_number(value: str) -> tuple[int | None, str | None, list[st
     return wires_count, wire_designator, tube_colors, connector
 
 
-def sort_designators(designators: set[str]) -> list[str]:
-    def key(des: str):
+def sort_designators(designators):
+    def key(des):
         match = re.match(r"([A-Za-z]+)(\d+)", des.strip())
         if not match:
-            return (des, 0)
+            return des, 0
         prefix, index = match.groups()
-        return (prefix, int(index))
+        return prefix, int(index)
     return sorted(designators, key=key)
 
 
-def compress_designators(designators: list[str]) -> str:
-    groups: dict[str, list[int]] = defaultdict(list)
+def compress_designators(designators):
+    groups = defaultdict(list)
     for designator in designators:
         match = re.match(r"([A-Za-z]+)(\d+)", designator.strip())
         if not match:
             continue
         prefix, index = match.groups()
         groups[prefix].append(int(index))
-    chunks: list[str] = []
+    chunks = []
     for prefix, indexes in groups.items():
         indexes = sorted(indexes)
         for _, seq in groupby(enumerate(indexes), lambda x: x[0] - x[1]):
             numbers = [item[1] for item in seq]
             if len(numbers) >= 3:
-                chunks.append(f"{prefix}{numbers[0]}-{prefix}{numbers[-1]}")
+                chunks.append("%s%d-%s%d" % (prefix, numbers[0], prefix, numbers[-1]))
             elif len(numbers) == 2:
-                chunks.append(f"{prefix}{numbers[0]},{prefix}{numbers[1]}")
+                chunks.append("%s%d,%s%d" % (prefix, numbers[0], prefix, numbers[1]))
             else:
-                chunks.append(f"{prefix}{numbers[0]}")
+                chunks.append("%s%d" % (prefix, numbers[0]))
     return ",".join(chunks)
 
 
-def add_line_breaks(text: str, max_length: int) -> str:
+def add_line_breaks(text, max_length):
     words = [word.strip() for word in text.split(",")]
-    lines: list[str] = []
+    lines = []
     current = ""
     for word in words:
         if not word:
@@ -94,17 +92,18 @@ def add_line_breaks(text: str, max_length: int) -> str:
             lines.append(current)
             current = word
         else:
-            current = f"{current},{word}" if current else word
+            current = (current + "," + word) if current else word
     if current:
         lines.append(current)
     return ",\n".join(lines)
 
 
-def load_components(build_dir: str, bom_files: list[tuple[str, str]]) -> list[ComponentRow]:
+def load_components(build_dir, bom_files):
     components = defaultdict(lambda: {"component_type": "", "designator": set(), "quantity": {}})
     for variant, filename in bom_files:
-        with open(os.path.join(build_dir, filename), newline="", encoding="cp1251") as f:
-            for row in csv.DictReader(f):
+        with open(os.path.join(build_dir, filename), "rb") as f:
+            reader = csv.DictReader(f)
+            for row in reader:
                 part_number = row["Part Number"]
                 component_type = row["Component Type"]
                 row_designator = row["Designator"]
@@ -117,7 +116,7 @@ def load_components(build_dir: str, bom_files: list[tuple[str, str]]) -> list[Co
                     _, _, _, connector = parse_wires_part_number(part_number)
                     if connector:
                         part_number = connector
-                        component_type = "Соединитель"
+                        component_type = u"Соединитель"
                         row_designator = "XT1"
                     else:
                         continue
@@ -126,13 +125,13 @@ def load_components(build_dir: str, bom_files: list[tuple[str, str]]) -> list[Co
                 components[part_number]["quantity"][variant] = components[part_number]["quantity"].get(variant, 0) + quantity
                 components[part_number]["designator"].update(row_designator.split(","))
 
-    rows: list[ComponentRow] = []
+    rows = []
     for part_number, info in components.items():
         rows.append(ComponentRow(part_number, info["component_type"], compress_designators(sort_designators(info["designator"])), info["quantity"]))
     return sorted(rows, key=lambda x: x.designator)
 
 
-def choose_style(bom_count: int) -> SpecificationStyle:
+def choose_style(bom_count):
     if bom_count == 1:
         return SpecificationStyle.SIMPLE
     if bom_count <= 3:
@@ -142,53 +141,53 @@ def choose_style(bom_count: int) -> SpecificationStyle:
     return SpecificationStyle.SIMPLE
 
 
-def build_render_rows(component_rows: list[ComponentRow], add_line_breaks_fn, parse_wires_fn) -> list[RenderRow]:
-    rows: list[RenderRow] = []
+def build_render_rows(component_rows):
+    rows = []
     type_counts = Counter(row.component_type for row in component_rows)
     plural_map = {
-        "Конденсатор": "Конденсаторы", "Микросхема": "Микросхемы", "Диод": "Диоды",
-        "Диодная сборка": "Диодные сборки", "Светодиод": "Светодиоды", "Резистор": "Резисторы",
-        "Транзистор": "Транзисторы", "Соединитель": "Соединители", "Кварцевый резонатор": "Кварцевые резонаторы",
+        u"Конденсатор": u"Конденсаторы", u"Микросхема": u"Микросхемы", u"Диод": u"Диоды",
+        u"Диодная сборка": u"Диодные сборки", u"Светодиод": u"Светодиоды", u"Резистор": u"Резисторы",
+        u"Транзистор": u"Транзисторы", u"Соединитель": u"Соединители", u"Кварцевый резонатор": u"Кварцевые резонаторы",
     }
 
     previous_type = None
     for row in component_rows:
         if row.component_type == "WIRES":
-            wires_count, wire_designator, tube_colors, _ = parse_wires_fn(row.part_number)
+            wires_count, wire_designator, tube_colors, _ = parse_wires_part_number(row.part_number)
             if not wires_count or not wire_designator:
                 continue
             qty_values = [CellValue(int(qty) * wires_count, 1 + int(variant)) for variant, qty in row.quantity_by_variant.items() if qty != "-"]
             rows.append(RenderRow(SpecificationSection.OTHER_PRODUCTS, {
                 SpecificationColumn.MARK: [CellValue(wire_designator, 1)],
-                SpecificationColumn.NAME: [CellValue("Провод монтажный", 1)],
+                SpecificationColumn.NAME: [CellValue(u"Провод монтажный", 1)],
                 SpecificationColumn.COUNT: qty_values,
             }))
             for color in tube_colors:
                 tube_qty = [CellValue(int(qty) * 0.01, 1 + int(variant)) for variant, qty in row.quantity_by_variant.items() if qty != "-"]
                 rows.append(RenderRow(SpecificationSection.MATERIALS, {
-                    SpecificationColumn.NAME: [CellValue(f"Трубка термоусадочная D=1мм, {color}", 1)],
+                    SpecificationColumn.NAME: [CellValue(u"Трубка термоусадочная D=1мм, %s" % color, 1)],
                     SpecificationColumn.COUNT: tube_qty,
-                    SpecificationColumn.NOTE: [CellValue("м", 1)],
+                    SpecificationColumn.NOTE: [CellValue(u"м", 1)],
                 }))
             continue
 
         if row.component_type != previous_type:
             header = plural_map.get(row.component_type, row.component_type) if type_counts[row.component_type] > 1 else row.component_type
             rows.append(RenderRow(SpecificationSection.OTHER_PRODUCTS, {
-                SpecificationColumn.NAME: f"\n{header.center(14)}\n",
+                SpecificationColumn.NAME: u"\n%s\n" % header.center(14),
             }, auxiliary=True))
             previous_type = row.component_type
 
         qty_values = [CellValue(qty, 1 + int(variant)) for variant, qty in row.quantity_by_variant.items()]
         rows.append(RenderRow(SpecificationSection.OTHER_PRODUCTS, {
             SpecificationColumn.NAME: [CellValue(row.part_number, 1)],
-            SpecificationColumn.NOTE: [CellValue(add_line_breaks_fn(row.designator, 12), 1)],
+            SpecificationColumn.NOTE: [CellValue(add_line_breaks(row.designator, 12), 1)],
             SpecificationColumn.COUNT: qty_values,
         }))
     return rows
 
 
-def build_specification_data(project_path: str) -> SpecificationData:
+def build_specification_data(project_path):
     build_dir = os.path.join(project_path, "build")
     bom_files = detect_bom_files(build_dir)
     components = load_components(build_dir, bom_files)
@@ -199,20 +198,20 @@ def build_specification_data(project_path: str) -> SpecificationData:
     return SpecificationData(
         parameters=read_parameters_from_ini(build_dir),
         bom_files=bom_files,
-        rows=build_render_rows(components, add_line_breaks, parse_wires_part_number),
+        rows=build_render_rows(components),
     )
 
 
-def main() -> int:
+def main():
     if len(sys.argv) < 2:
         print("Usage: make-spec.pym <project_path>")
         return 1
 
     project_path = sys.argv[1]
     data = build_specification_data(project_path)
-    renderer: SpecificationRenderer = KompasSpecificationRenderer(choose_style=choose_style)
+    renderer = KompasSpecificationRenderer(choose_style=choose_style)
     output = renderer.render(project_path, data)
-    print(f"Saved: {output}")
+    print("Saved: %s" % output)
     return 0
 
 
